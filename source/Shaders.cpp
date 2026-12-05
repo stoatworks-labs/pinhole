@@ -58,10 +58,11 @@ vec3 fetchEdge( sampler2D tex, ivec2 q, ivec2 size )
 )";
 
 /// A level's taps, and the level above's sum sampled bilinearly at a texel's
-/// centre (by hand: the weights are always 1/4 and 3/4). A sum buffer keeps a
-/// one-texel margin all round -- the level's texel i is the buffer's i + 1 --
-/// so a texel at the frame's edge reads the sum just past it as computed
-/// there, under the edge mode, and not a copy of the edge's own.
+/// centre (by hand: from the next level the weights are always 1/4 and 3/4;
+/// the governor's coarse raster reads its core sum `factor` texels to one). A
+/// sum buffer keeps a one-texel margin all round -- the level's texel i is the
+/// buffer's i + 1 -- so a texel at the frame's edge reads the sum just past it
+/// as computed there, under the edge mode, and not a copy of the edge's own.
 const char* const kGather = R"(
 uniform sampler2D Level;
 uniform ivec2 LevelSize;
@@ -84,11 +85,11 @@ vec3 gatherTaps( ivec2 at )
 	return sum;
 }
 
-vec3 upsample( ivec2 at )
+vec3 upsample( ivec2 at, int factor )
 {
 	if( HasCoarser == 0 )
 		return vec3( 0.0 );
-	vec2 c     = ( vec2( at ) + 0.5 ) * 0.5 - 0.5;
+	vec2 c     = ( vec2( at ) + 0.5 ) / float( factor ) - 0.5;
 	vec2 base  = floor( c );
 	vec2 f     = c - base;
 	ivec2 b    = ivec2( base ) + 1;
@@ -101,20 +102,45 @@ vec3 upsample( ivec2 at )
 }
 )";
 
-/// Level 0: the clip's light, linear, premultiplied (a transparent pixel
-/// sends nothing).
+/// Level 0: the clip's light, linear, weighted by alpha (a transparent pixel
+/// sends nothing). An effect's input in Resolume is PREMULTIPLIED: the code
+/// values are divided by alpha, decoded, and weighted by alpha again, so a
+/// half-transparent edge sends half its light, once. At the governor's
+/// Factor > 1 a texel is the mean of a Factor x Factor block of the clip.
 const char* const kLinearFragment = R"(
 uniform sampler2D InputTexture;
-uniform int Premultiply;
+uniform ivec2 InputSize;
+uniform int Factor;
+uniform int AlphaIn;// 0 premultiplied; 1 straight (a wrong model: weighted twice); 2 not weighted (a wrong model)
 out vec4 FragColor;
+
+vec4 lightAt( ivec2 q )
+{
+	vec4 src = texelFetch( InputTexture, q, 0 );
+	float a  = clamp( src.a, 0.0, 1.0 );
+	if( AlphaIn == 2 )
+		return vec4( toLinear( src.rgb ), a );
+	if( AlphaIn == 1 )
+		return vec4( toLinear( src.rgb ) * a, a );
+	return vec4( a > 0.0 ? toLinear( src.rgb / a ) * a : vec3( 0.0 ), a );
+}
 
 void main()
 {
-	ivec2 at = ivec2( gl_FragCoord.xy );
-	vec4 src = texelFetch( InputTexture, at, 0 );
-	float a  = clamp( src.a, 0.0, 1.0 );
-	vec3 lin = toLinear( src.rgb );
-	FragColor = vec4( Premultiply == 1 ? lin * a : lin, a );
+	ivec2 at = ivec2( gl_FragCoord.xy ) * Factor;
+	vec4 sum = vec4( 0.0 );
+	int n    = 0;
+	for( int j = 0; j < Factor; ++j )
+		for( int i = 0; i < Factor; ++i )
+		{
+			ivec2 q = at + ivec2( i, j );
+			if( q.x < InputSize.x && q.y < InputSize.y )
+			{
+				sum += lightAt( q );
+				++n;
+			}
+		}
+	FragColor = sum / float( max( n, 1 ) );
 }
 )";
 
@@ -141,12 +167,13 @@ out vec4 FragColor;
 void main()
 {
 	ivec2 at  = ivec2( gl_FragCoord.xy ) - 1;
-	FragColor = vec4( gatherTaps( at ) + upsample( at ), 1.0 );
+	FragColor = vec4( gatherTaps( at ) + upsample( at, 2 ), 1.0 );
 }
 )";
 
 /// To the host. The core plus everything coarser, at the picture's pixel
-/// (turned 180 degrees for Obscura); the cos^4 falloff of the field angle;
+/// (turned 180 degrees for Obscura) -- or, at the governor's Factor > 1, the
+/// coarse raster's core sum (Coarser) sampled bilinearly there; the cos^4 falloff of the field angle;
 /// the exposure; encoded; Mix to the clip in code values; alpha
 /// mix( a, 1, Mix ): the screen is lit, or dark, everywhere. Mix 0 hands the
 /// clip through untouched.
@@ -160,6 +187,7 @@ uniform float CosPower;
 uniform float ExposureGain;
 uniform float MixAmount;
 uniform int AlphaModel;// 0 the plugin; 1 the clip's alpha passed through
+uniform int Factor;
 out vec4 FragColor;
 
 void main()
@@ -176,7 +204,7 @@ void main()
 		pic = Size - 1 - at;
 	else if( ViewMode == 2 )
 		pic = ivec2( Size.x - 1 - at.x, at.y );
-	vec3 light = gatherTaps( pic ) + upsample( pic );
+	vec3 light = Factor > 1 ? upsample( pic, Factor ) : gatherTaps( pic ) + upsample( pic, 2 );
 	// tan of the field angle on each axis: the pixel's offset over the distance.
 	vec2 t     = ( vec2( at ) + 0.5 - 0.5 * vec2( Size ) ) * PixelOverDistance;
 	float c2   = 1.0 / ( 1.0 + dot( t, t ) );

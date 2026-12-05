@@ -29,6 +29,28 @@ bool PassBuffer::Ensure( GLsizei requestedWidth, GLsizei requestedHeight, GLint 
 	if( !Initialise( requestedWidth, requestedHeight, format ) )
 		return false;
 
+	//The SDK gives every FBO a 24-bit depth renderbuffer the size of its
+	//colour. No pass here tests depth, and at 4K the pyramid's would be
+	//about another 55 MB of GPU memory (4 bytes a texel over the full-raster
+	//level and the pyramid): detached and freed. (Initialise's scoped binding
+	//put the framebuffer back as it found it; this does the same.)
+	if( depthBufferID != 0 )
+	{
+		GLint previousFBO = 0;
+		glGetIntegerv( GL_FRAMEBUFFER_BINDING, &previousFBO );
+		glBindFramebuffer( GL_FRAMEBUFFER, fboID );
+		glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0 );
+		const bool complete = glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+		glBindFramebuffer( GL_FRAMEBUFFER, static_cast< GLuint >( previousFBO ) );
+		glDeleteRenderbuffers( 1, &depthBufferID );
+		depthBufferID = 0;
+		if( !complete )
+		{
+			Destroy();
+			return false;
+		}
+	}
+
 	sampling = requestedSampling;
 	wrap     = requestedWrap;
 

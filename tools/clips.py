@@ -19,7 +19,10 @@ Mix 0.5 every output alpha is within half a code of a / 2 + 127.5; and white
 painted under every fully transparent pixel changes no output byte at Mix 1
 (the clips are straight alpha over black, so without the paint a plugin that
 ignored alpha would pass). The negative control paints ~200 opaque pixels
-instead, which must show.
+instead, which must show. ffmpeg decodes the clips straight; Resolume hands
+an effect PREMULTIPLIED colour, so every frame is premultiplied (in 8 bits)
+before it goes down the pipe, as Arena would hand it over, and the paint goes
+on after.
 
 **defaults.** Exposure: the hole's blur keeps the light (the kernel sums to
 one, and Mirror keeps the frame's edge), so the picture's only loss is the
@@ -71,6 +74,14 @@ def pipe(phtest, raw, width, height, settings):
     return np.frombuffer(result.stdout, dtype=np.uint8).reshape(-1, height, width, 4)
 
 
+def premultiplied(clip):
+    """Straight RGBA bytes to premultiplied, as Resolume hands an effect its input."""
+    out = clip.copy()
+    a = clip[..., 3:4].astype(np.float64) / 255.0
+    out[..., :3] = np.round(clip[..., :3].astype(np.float64) * a).astype(np.uint8)
+    return out
+
+
 def linear(codes):
     c = codes.astype(np.float64) / 255.0
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
@@ -90,7 +101,8 @@ def alpha_check(phtest):
             print(f"  FAIL  {path} is missing: the alpha check needs Resolume Arena's demo clips")
             return 1
         raw, frames = decode(path, width, height, count)
-        clip = np.frombuffer(raw, dtype=np.uint8).reshape(frames, height, width, 4)
+        clip = premultiplied(np.frombuffer(raw, dtype=np.uint8).reshape(frames, height, width, 4))
+        raw = clip.tobytes()
         a = clip[..., 3].astype(np.float64)
         full = pipe(phtest, raw, width, height, ["Mix=1"])
         half = pipe(phtest, raw, width, height, ["Mix=0.5"])
@@ -127,7 +139,7 @@ def alpha_check(phtest):
 
 def metered(phtest, clip, raw, width, height, stops):
     """The output's mean linear luminance over the clip's (alpha-weighted)."""
-    out = pipe(phtest, raw, width, height, [f"Exposure={exposure_param(stops):.7f}", "Mix=1"])
+    out = pipe(phtest, premultiplied(clip).tobytes(), width, height, [f"Exposure={exposure_param(stops):.7f}", "Mix=1"])
     light_in = luminance(clip) * (clip[..., 3].astype(np.float64) / 255.0)
     return float(luminance(out).mean() / light_in.mean()), out
 

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <complex>
 #include <limits>
+#include <thread>
 
 namespace pinhole::optics
 {
@@ -308,11 +309,54 @@ double Profile::CumAt( int c, double r ) const
 	return cv[ k ] + 2.0 * kPi * ( ev[ k ] * ( rk * t + 0.5 * t * t ) + slope * ( 0.5 * rk * t * t + t * t * t / 3.0 ) );
 }
 
+Patterns BuildPatterns( const Aperture& aperture, double distance, const Hooks& hooks, int workers )
+{
+	Patterns out;
+	const int count = hooks.oneWavelength ? 1 : 3 * kSamplesPerBand;
+	auto work       = [ & ]( int first, int step ) {
+        for( int n = first; n < count; n += step )
+            out.p[ n / kSamplesPerBand ][ n % kSamplesPerBand ] = Monochromatic( aperture, Wavelength( n / kSamplesPerBand, n % kSamplesPerBand, hooks ), distance, hooks );
+	};
+	workers = std::clamp( workers, 1, count );
+#if defined( __EMSCRIPTEN__ )
+	workers = 1;//no pthreads in the page's build
+#endif
+	std::vector< std::thread > threads;
+	if( workers > 1 )
+	{
+		try
+		{
+			for( int w = 1; w < workers; ++w )
+				threads.emplace_back( work, w, workers );
+		}
+		catch( ... )
+		{
+			//No thread to be had: whatever did not start is done here.
+			for( std::thread& t : threads )
+				t.join();
+			threads.clear();
+			workers = 1;
+		}
+	}
+	work( 0, workers );
+	for( std::thread& t : threads )
+		t.join();
+	if( hooks.oneWavelength )
+		for( int n = 1; n < 3 * kSamplesPerBand; ++n )
+			out.p[ n / kSamplesPerBand ][ n % kSamplesPerBand ] = out.p[ 0 ][ 0 ];
+	return out;
+}
+
 Profile BuildProfile( const Aperture& aperture, double distance, double pixel, double maxRadius, const Hooks& hooks )
+{
+	return BuildProfile( BuildPatterns( aperture, distance, hooks ), aperture, distance, pixel, maxRadius, hooks );
+}
+
+Profile BuildProfile( const Patterns& built, const Aperture& aperture, double distance, double pixel, double maxRadius, const Hooks& hooks )
 {
 	Profile profile;
 	const double R = aperture.radius;
-	Pattern patterns[ 3 ][ kSamplesPerBand ];
+	const auto& patterns = built.p;
 	double vPerPx[ 3 ][ kSamplesPerBand ];
 	double tableEnd = std::numeric_limits< double >::infinity();
 	double dr       = 0.25;
@@ -320,10 +364,6 @@ Profile BuildProfile( const Aperture& aperture, double distance, double pixel, d
 		for( int s = 0; s < kSamplesPerBand; ++s )
 		{
 			const double lambda = Wavelength( c, s, hooks );
-			if( hooks.oneWavelength && ( c > 0 || s > 0 ) )
-				patterns[ c ][ s ] = patterns[ 0 ][ 0 ];
-			else
-				patterns[ c ][ s ] = Monochromatic( aperture, lambda, distance, hooks );
 			vPerPx[ c ][ s ] = 2.0 * kPi * R * pixel / ( lambda * distance );
 			tableEnd         = std::min( tableEnd, patterns[ c ][ s ].VMax() / vPerPx[ c ][ s ] );
 			dr               = std::min( dr, patterns[ c ][ s ].dv / vPerPx[ c ][ s ] );

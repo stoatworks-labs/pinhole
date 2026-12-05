@@ -115,7 +115,7 @@ HEADER = """// GENERATED from source/Shaders.cpp by demo/tools/check_shaders.py 
 
 MANIFEST = os.path.join("demo", "wasm", "inputs.sha256")
 OUTPUTS = ("demo/pinhole-core.js", "demo/pinhole-core.wasm")
-REGISTRATION = ("EffectPlugin.cpp",)
+REGISTRATION = ("EffectPlugin.cpp", "ArenaPresets.cpp")
 
 
 class Stale(Exception):

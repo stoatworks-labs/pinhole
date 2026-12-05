@@ -42,10 +42,11 @@ MUTANTS=(
 	"source/Shaders.cpp|	if( EdgeMode == 1 )|	if( EdgeMode == 0 )|--edges|GLSL: Mirror black and Black mirrored, 1 -> 0"
 	"source/Shaders.cpp|ivec2( 2 * t + 1, TapRow ), 0 );|ivec2( 2 * t - 1, TapRow ), 0 );|--energy|GLSL: each tap's weights read from the texel before, + -> -"
 	"source/Shaders.cpp|ivec2( 2 * t, TapRow ), 0 );|ivec2( 3 * t, TapRow ), 0 );|--energy|GLSL: the taps' offsets read with the wrong stride, 2 -> 3"
-	"source/Shaders.cpp|( vec2( at ) + 0.5 ) * 0.5 - 0.5;|( vec2( at ) + 0.5 ) * 0.5 + 0.5;|--energy|GLSL: the coarser level sampled a texel off, - -> +"
+	"source/Shaders.cpp|( vec2( at ) + 0.5 ) / float( factor ) - 0.5;|( vec2( at ) + 0.5 ) / float( factor ) + 0.5;|--energy|GLSL: the coarser level sampled a texel off, - -> +"
 	"source/Shaders.cpp|ivec2 b    = ivec2( base ) + 1;|ivec2 b    = ivec2( base ) + 2;|--energy|GLSL: the sum buffer's margin skipped twice, 1 -> 2"
 	"source/Shaders.cpp|mix( c01, c11, f.x ), f.y );|mix( c01, c11, f.x ), f.x );|--energy|GLSL: the bilinear upsample's rows blended by x, y -> x"
-	"source/Shaders.cpp|Premultiply == 1 ? lin * a : lin, a );|Premultiply == 1 ? lin / a : lin, a );|--alpha|GLSL: the clip's light divided by its alpha, * -> /"
+	"source/Shaders.cpp|toLinear( src.rgb / a ) * a : vec3( 0.0 ), a );|toLinear( src.rgb * a ) * a : vec3( 0.0 ), a );|--alpha|GLSL: the premultiplied clip weighted by alpha again instead of divided by it, / -> *"
+	"source/Shaders.cpp|vec3 light = Factor > 1 ? upsample( pic, Factor )|vec3 light = Factor > 2 ? upsample( pic, Factor )|--governor|GLSL: Factor 2 gathering the core from the coarse raster's level 0 as if it were the host's, 1 -> 2"
 	"source/Shaders.cpp|FragColor = vec4( 0.25 * sum, 1.0 );|FragColor = vec4( 0.35 * sum, 1.0 );|--energy|GLSL: a coarse texel 1.4 times its block's mean, 2 -> 3"
 	"source/Shaders.cpp|ivec2 at = ivec2( gl_FragCoord.xy ) * 2;|ivec2 at = ivec2( gl_FragCoord.xy ) * 3;|--energy|GLSL: the next level's blocks 3 texels apart, 2 -> 3"
 	"source/Shaders.cpp|ivec2 at  = ivec2( gl_FragCoord.xy ) - 1;|ivec2 at  = ivec2( gl_FragCoord.xy ) - 2;|--energy|GLSL: a ring's sum stored a texel off its margin, 1 -> 2"
@@ -85,7 +86,7 @@ MUTANTS=(
 	"source/Pinhole.h|zones == o.zones && height == o.height|zones == o.zones && height != o.height|--resize|C++: a new raster counted as the same kernel, = -> !"
 	"source/Pinhole.cpp|ceilShift( width, k ) + 2, ceilShift|ceilShift( width, k ) + 1, ceilShift|--edges@1280x720|C++: the sum buffers' right margin missing, 2 -> 1"
 	"source/Pinhole.cpp|edgeClamped ? 2 : 0 );|edgeClamped ? 2 : 1 );|--edges|C++: Mirror drawn as Black, 0 -> 1"
-	"source/Pinhole.cpp|const double pixel    = optics::kFrameHeight / height;|const double pixel    = optics::kFrameHeight * height;|--blur|C++: the pixel's size times the raster, / -> *"
+	"source/Pinhole.cpp|const double pixel    = optics::kFrameHeight / height * ( hooks|const double pixel    = optics::kFrameHeight * height * ( hooks|--blur|C++: the pixel's size times the raster, / -> *"
 )
 
 limit() {

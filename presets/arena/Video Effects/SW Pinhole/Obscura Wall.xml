@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<Preset name="Obscura Wall" uniqueId="PC01" className="SW Pinhole">
+  <versionInfo name="Resolume Arena" majorVersion="7" minorVersion="29" microVersion="0" revision="33052"/>
+  <RenderPass name="SW Pinhole" type="DryWetEffect" uniqueTypeId="PC01" uniqueId="8435700125195" baseType="DryWetEffect">
+    <Params name="Params">
+    </Params>
+    <RenderPass name="SW Pinhole" type="FFGLEffect" uniqueTypeId="PC01" uniqueId="6087074749071" baseType="Effect" dwType="Effect">
+      <Params name="Params">
+        <ParamChoice name="Aperture" T="FLOAT" default="0" value="0" storeChoices="0"/>
+        <ParamRange name="Diameter" T="DOUBLE" default="0.37309348583221436" value="0.6722">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Open Zones" T="DOUBLE" default="4" value="4">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Zone Focus" T="DOUBLE" default="0.5" value="0.5">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Distance" T="DOUBLE" default="0.41140809655189514" value="0.8694">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Exposure" T="DOUBLE" default="0.5249999761581421" value="0.5625">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamChoice name="View" T="FLOAT" default="0" value="1" storeChoices="0"/>
+        <ParamChoice name="Edge" T="FLOAT" default="0" value="1" storeChoices="0"/>
+      </Params>
+      <FFGLPlugin name="FFGLPlugin" uniqueId="PC01"/>
+    </RenderPass>
+  </RenderPass>
+</Preset>

@@ -1,13 +1,17 @@
 #include "Pinhole.h"
 
+#include "ArenaPresets.h"
+
 #include "Diag.h"
 #include "GLState.h"
 #include "Shaders.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <string>
+#include <thread>
 
 using namespace ffglex;
 
@@ -25,11 +29,74 @@ int ceilShift( int a, int k )
 {
 	return ( a + ( 1 << k ) - 1 ) >> k;
 }
+
+/// Threads for the 18 monochromatic patterns of a rebuild: half the cores,
+/// at most eight, joined before the rebuild returns.
+int patternWorkers()
+{
+	const unsigned int cores = std::thread::hardware_concurrency();
+	return std::clamp( static_cast< int >( cores / 2 ), 1, 8 );
+}
 } // namespace
+
+//---------------------------------------------------------------------------
+int governor::MaxFactor( int height )
+{
+	return std::clamp( height / kMinCoarseRows, 1, kMaxFactor );
+}
+
+int governor::Factor( int current, double msPerPixel, int width, int height )
+{
+	const int top = MaxFactor( height );
+	const int f   = std::clamp( current, 1, top );
+	if( !( msPerPixel > 0.0 ) || !std::isfinite( msPerPixel ) || width <= 0 || height <= 0 )
+		return f;
+	const double pixels = static_cast< double >( width ) * static_cast< double >( height );
+	auto frameAt        = [ & ]( int g ) { return msPerPixel * pixels / ( static_cast< double >( g ) * g ); };
+	//Over the budget: at once to the smallest factor that fits it.
+	if( frameAt( f ) > kBudgetMs )
+	{
+		const double need = std::sqrt( msPerPixel * pixels / kBudgetMs );
+		return std::clamp( static_cast< int >( std::ceil( std::min( need, static_cast< double >( kMaxFactor ) ) ) ), f, top );
+	}
+	//Under it: finer only while the finer factor is predicted to take half
+	//the budget. The cost a coarse pixel was measured at this factor, where
+	//the full-raster passes weigh more on each, so a finer one is predicted
+	//no cheaper than it will be.
+	int g = f;
+	while( g > 1 && frameAt( g - 1 ) <= 0.5 * kBudgetMs )
+		--g;
+	return g;
+}
+
+bool governor::IsSoftwareRenderer( const char* renderer )
+{
+	if( renderer == nullptr )
+		return false;
+	std::string r( renderer );
+	for( char& c : r )
+		c = static_cast< char >( std::tolower( static_cast< unsigned char >( c ) ) );
+	for( const char* name : { "software", "llvmpipe", "softpipe", "swiftshader", "basic render", "gdi generic", "warp" } )
+		if( r.find( name ) != std::string::npos )
+			return true;
+	return false;
+}
 
 static_assert( PT_COUNT - PT_ABOUT_TEXT == stoatworks::about::kParamCount, "the About run no longer matches StoatworksAbout.h" );
 
 //---------------------------------------------------------------------------
+namespace
+{
+// The preset installer logs once, from the first constructor in Resolume, which
+// can come before InitGL has opened the log: open it here (idempotent, and
+// mkdir(2) rather than a shell) rather than lose the line.
+[[maybe_unused]] void presetLog( const std::string& message )
+{
+	pinhole::diag::init();
+	pinhole::diag::info( message );
+}
+} // namespace
+
 PinholePlugin::PinholePlugin()
 {
 	SetMinInputs( 1 );
@@ -69,6 +136,12 @@ PinholePlugin::PinholePlugin()
 	}
 	for( FFUInt32 i = PT_ABOUT_TEXT; i < PT_COUNT; ++i )
 		SetParamGroup( i, "About" );
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process; nothing outside Resolume.
+#if !defined( __EMSCRIPTEN__ )
+	stoatworks::arena_presets::installBundled( &presetLog );
+#endif
 }
 
 //---------------------------------------------------------------------------
@@ -87,9 +160,17 @@ GLint PinholePlugin::where( const FFGLShader& shader, const char* name )
 //---------------------------------------------------------------------------
 FFResult PinholePlugin::InitGL( const FFGLViewportStruct* vp )
 {
+	//Compiling through ffglex leaves the program at 0; the host's state, all
+	//of it, put back however this returns.
+	ScopedGLState restore;
+	restore.restoreOnExit = !hooks.leakGLState;
 	diag::init();
-	diag::info( std::string( "GL vendor=" ) + glStringOrUnknown( GL_VENDOR ) + " renderer=" + glStringOrUnknown( GL_RENDERER )
+	const std::string renderer = glStringOrUnknown( GL_RENDERER );
+	diag::info( std::string( "GL vendor=" ) + glStringOrUnknown( GL_VENDOR ) + " renderer=" + renderer
 	            + " version=" + glStringOrUnknown( GL_VERSION ) );
+	softwareRenderer = softwareRenderer || governor::IsSoftwareRenderer( renderer.c_str() );
+	if( softwareRenderer )
+		diag::info( "a software renderer: the picture starts on a coarse raster and the governor sizes it to the frame time" );
 
 	struct Stage
 	{
@@ -122,7 +203,20 @@ FFResult PinholePlugin::InitGL( const FFGLViewportStruct* vp )
 	//triangle needs no attributes.
 	glGenVertexArrays( 1, &vao );
 	glGenTextures( 1, &tapTexture );
-	haveKernel = false;
+	haveKernel   = false;
+	havePatterns = false;
+#if !defined( __EMSCRIPTEN__ )
+	//WebGL2 has no GL_TIME_ELAPSED: the page's governor stays at 1.
+	glGenQueries( kQueries, queries );
+	timerQueries = queries[ 0 ] != 0;
+#endif
+	for( int i = 0; i < kQueries; ++i )
+		queryBusy[ i ] = false;
+	queryNext    = 0;
+	queryRunning = -1;
+	costPerPixel = 0.0;
+	factor       = governorPin > 0 ? governorPin : 1;
+	startCoarse  = softwareRenderer && governorPin == 0;
 	diag::info( "initialised" );
 	return CFFGLPlugin::InitGL( vp );
 }
@@ -150,11 +244,12 @@ optics::Aperture PinholePlugin::ApertureFor( const Settings& s ) const
 }
 
 //---------------------------------------------------------------------------
-void PinholePlugin::rebuild( const Settings& s, int height )
+void PinholePlugin::rebuild( const Settings& s, int height, int f )
 {
 	Key key;
 	key.aperture = s.aperture;
 	key.height   = height;
+	key.factor   = f;
 	key.distance = s.distance;
 	//Only what the chosen aperture reads: the other's controls rebuild nothing.
 	if( s.aperture == kZonePlate )
@@ -169,14 +264,26 @@ void PinholePlugin::rebuild( const Settings& s, int height )
 		return;
 	if( haveKernel && hooks.staleOnResize )
 	{
-		Key same   = key;
+		Key same    = key;
 		same.height = built.height;
+		same.factor = built.factor;
 		if( same == built )
 			return;
 	}
-	const auto start      = std::chrono::steady_clock::now();
-	const double pixel    = optics::kFrameHeight / height;
-	profile               = optics::BuildProfile( ApertureFor( s ), s.distance, pixel, static_cast< double >( height ), hooks.optics );
+	const auto start                = std::chrono::steady_clock::now();
+	const optics::Aperture aperture = ApertureFor( s );
+	//The patterns do not depend on the raster: a new raster, or a new
+	//factor from the governor, only resamples them.
+	if( !havePatterns || !key.SamePatterns( built ) )
+	{
+		patterns     = optics::BuildPatterns( aperture, s.distance, hooks.optics, patternWorkers() );
+		havePatterns = true;
+		++patternBuilds;
+	}
+	//The governor's coarse raster: Factor times the pixel, 1 / Factor the rows.
+	const double pixel    = optics::kFrameHeight / height * ( hooks.coarseUnscaled ? 1 : f );
+	const double rows     = static_cast< double >( height ) / f;
+	profile               = optics::BuildProfile( patterns, aperture, s.distance, pixel, rows, hooks.optics );
 	kernel                = optics::BuildKernel( profile );
 	uploadTaps();
 	lastRebuildMs = std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - start ).count();
@@ -201,6 +308,8 @@ void PinholePlugin::uploadTaps()
 			o[ 5 ]                 = tap.w[ 1 ];
 			o[ 6 ]                 = tap.w[ 2 ];
 		}
+	//The unpack state is the default here: ProcessOpenGL's guard set it, and
+	//puts the host's back.
 	glActiveTexture( GL_TEXTURE0 );
 	glBindTexture( GL_TEXTURE_2D, tapTexture );
 	glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA32F, width, height, 0, GL_RGBA, GL_FLOAT, data.data() );
@@ -212,7 +321,7 @@ void PinholePlugin::uploadTaps()
 }
 
 //---------------------------------------------------------------------------
-bool PinholePlugin::ensureBuffers( int width, int height )
+bool PinholePlugin::ensureBuffers( int width, int height, bool core )
 {
 	using S = PassBuffer::Sampling;
 	bool ok = true;
@@ -220,9 +329,11 @@ bool PinholePlugin::ensureBuffers( int width, int height )
 	{
 		ok = ok && level[ k ].Ensure( ceilShift( width, k ), ceilShift( height, k ), GL_RGBA16F, S::Nearest );
 		//A texel of margin all round: see Shaders.h.
-		if( k > 0 )
+		if( k > 0 || core )
 			ok = ok && sum[ k ].Ensure( ceilShift( width, k ) + 2, ceilShift( height, k ) + 2, GL_RGBA16F, S::Nearest );
 	}
+	if( !core )
+		sum[ 0 ].Destroy();
 	return ok;
 }
 
@@ -236,7 +347,9 @@ void PinholePlugin::draw( PassBuffer& target )
 //---------------------------------------------------------------------------
 void PinholePlugin::render( const FFGLTextureStruct* input, const GLint* hostViewport, GLuint hostFBO, int width, int height, const Settings& s )
 {
-	if( !ensureBuffers( width, height ) )
+	//The governor's coarse raster (the host's at Factor 1).
+	const int f = factor;
+	if( !ensureBuffers( ( width + f - 1 ) / f, ( height + f - 1 ) / f, f > 1 ) )
 	{
 		diag::error( "could not allocate the pyramid's buffers" );
 		return;
@@ -253,7 +366,9 @@ void PinholePlugin::render( const FFGLTextureStruct* input, const GLint* hostVie
 	glUseProgram( linearShader.GetGLID() );
 	bindUnit( 0, input->Handle );
 	glUniform1i( where( linearShader, "InputTexture" ), 0 );
-	glUniform1i( where( linearShader, "Premultiply" ), hooks.premultiply ? 1 : 0 );
+	glUniform2i( where( linearShader, "InputSize" ), width, height );
+	glUniform1i( where( linearShader, "Factor" ), f );
+	glUniform1i( where( linearShader, "AlphaIn" ), hooks.alphaIn );
 	draw( level[ 0 ] );
 
 	//2. down: levels 1..K
@@ -286,6 +401,21 @@ void PinholePlugin::render( const FFGLTextureStruct* input, const GLint* hostVie
 		glUniform1i( where( ringShader, "HasCoarser" ), coarser ? 1 : 0 );
 		draw( sum[ k ] );
 	}
+	//3b. On the governor's coarse raster, level 0's core too: the whole
+	//picture, which the final pass samples at every pixel of the host's.
+	if( f > 1 )
+	{
+		bindUnit( 0, level[ 0 ].TextureID() );
+		size( level[ 0 ], where( ringShader, "LevelSize" ) );
+		glUniform1i( where( ringShader, "TapRow" ), 0 );
+		glUniform1i( where( ringShader, "TapCount" ), tapCount( 0 ) );
+		const bool coarser = K >= 1;
+		bindUnit( 2, coarser ? sum[ 1 ].TextureID() : level[ 0 ].TextureID() );
+		size( coarser ? sum[ 1 ] : level[ 0 ], where( ringShader, "CoarserSize" ) );
+		glUniform1i( where( ringShader, "HasCoarser" ), coarser ? 1 : 0 );
+		draw( sum[ 0 ] );
+	}
+	const PassBuffer& below = f > 1 ? sum[ 0 ] : ( K >= 1 ? sum[ 1 ] : level[ 0 ] );
 
 	//4. final, into the host's framebuffer and viewport
 	glBindFramebuffer( GL_FRAMEBUFFER, hostFBO );
@@ -294,7 +424,7 @@ void PinholePlugin::render( const FFGLTextureStruct* input, const GLint* hostVie
 	bindUnit( 0, input->Handle );
 	bindUnit( 1, level[ 0 ].TextureID() );
 	bindUnit( 2, tapTexture );
-	bindUnit( 3, K >= 1 ? sum[ 1 ].TextureID() : level[ 0 ].TextureID() );
+	bindUnit( 3, below.TextureID() );
 	glUniform1i( where( finalShader, "InputTexture" ), 0 );
 	glUniform1i( where( finalShader, "Level" ), 1 );
 	glUniform1i( where( finalShader, "Taps" ), 2 );
@@ -303,8 +433,9 @@ void PinholePlugin::render( const FFGLTextureStruct* input, const GLint* hostVie
 	size( level[ 0 ], where( finalShader, "LevelSize" ) );
 	glUniform1i( where( finalShader, "TapRow" ), 0 );
 	glUniform1i( where( finalShader, "TapCount" ), tapCount( 0 ) );
-	size( K >= 1 ? sum[ 1 ] : level[ 0 ], where( finalShader, "CoarserSize" ) );
-	glUniform1i( where( finalShader, "HasCoarser" ), K >= 1 ? 1 : 0 );
+	size( below, where( finalShader, "CoarserSize" ) );
+	glUniform1i( where( finalShader, "HasCoarser" ), f > 1 || K >= 1 ? 1 : 0 );
+	glUniform1i( where( finalShader, "Factor" ), f );
 	glUniform2i( where( finalShader, "ViewOrigin" ), hostViewport[ 0 ], hostViewport[ 1 ] );
 	glUniform2i( where( finalShader, "Size" ), width, height );
 	glUniform1i( where( finalShader, "ViewMode" ), s.view == kObscura ? ( hooks.mirrorView ? 2 : 1 ) : 0 );
@@ -338,15 +469,120 @@ FFResult PinholePlugin::ProcessOpenGL( ProcessOpenGLStruct* pgl )
 	if( width <= 0 || height <= 0 || vao == 0 )
 		return FF_FAIL;
 
+	//The governor: the factor for this frame, from the last timings ready.
+	readTimings();
+	if( governorPin > 0 )
+		factor = governorPin;
+	else if( startCoarse )
+	{
+		factor       = governor::MaxFactor( height );
+		startCoarse  = false;
+		costPerPixel = 0.0;
+	}
+	else
+	{
+		const int next = governor::Factor( factor, costPerPixel, width, height );
+		if( next != factor )
+		{
+			diag::info( "governor: factor " + std::to_string( factor ) + " -> " + std::to_string( next ) + " at " + std::to_string( width ) + "x"
+			            + std::to_string( height ) + " (" + std::to_string( costPerPixel * width * height / ( factor * factor ) ) + " ms a frame)" );
+			factor       = next;
+			costPerPixel = 0.0;
+		}
+	}
+	factor = std::clamp( factor, 1, std::max( 1, height ) );
+
 	const Settings s = CurrentSettings();
-	rebuild( s, height );
+	rebuild( s, height, factor );
+	const size_t coarse = static_cast< size_t >( ( width + factor - 1 ) / factor ) * static_cast< size_t >( ( height + factor - 1 ) / factor );
+	beginTiming( coarse );
 	render( input, hostViewport, pgl->HostFBO, width, height, s );
+	endTiming();
 	return FF_SUCCESS;
+}
+
+//---------------------------------------------------------------------------
+// The governor's clock: GL_TIME_ELAPSED around the passes, read back only
+// once the GPU says it is ready, never waited for.
+//---------------------------------------------------------------------------
+void PinholePlugin::beginTiming( size_t pixels )
+{
+#if defined( __EMSCRIPTEN__ )
+	(void)pixels;
+#else
+	if( !timerQueries || governorPin > 0 || pixels == 0 || queryBusy[ queryNext ] )
+		return;
+	//A host timing its own frame: GL_TIME_ELAPSED queries do not nest.
+	GLint current = 0;
+	glGetQueryiv( GL_TIME_ELAPSED, GL_CURRENT_QUERY, &current );
+	if( current != 0 )
+		return;
+	glBeginQuery( GL_TIME_ELAPSED, queries[ queryNext ] );
+	queryPixels[ queryNext ] = pixels;
+	queryFactor[ queryNext ] = factor;
+	queryRunning             = queryNext;
+#endif
+}
+
+void PinholePlugin::endTiming()
+{
+#if !defined( __EMSCRIPTEN__ )
+	if( queryRunning < 0 )
+		return;
+	glEndQuery( GL_TIME_ELAPSED );
+	queryBusy[ queryRunning ] = true;
+	queryNext                 = ( queryRunning + 1 ) % kQueries;
+	queryRunning              = -1;
+#endif
+}
+
+void PinholePlugin::readTimings()
+{
+#if !defined( __EMSCRIPTEN__ )
+	for( int i = 0; i < kQueries; ++i )
+	{
+		const int slot = ( queryNext + i ) % kQueries;//oldest first
+		if( !queryBusy[ slot ] )
+			continue;
+		GLint ready = 0;
+		glGetQueryObjectiv( queries[ slot ], GL_QUERY_RESULT_AVAILABLE, &ready );
+		if( !ready )
+			continue;
+		GLuint64 ns = 0;
+		glGetQueryObjectui64v( queries[ slot ], GL_QUERY_RESULT, &ns );
+		queryBusy[ slot ] = false;
+		if( queryFactor[ slot ] != factor )
+			continue;//timed at another factor: its cost a pixel is another's
+		const double perPixel = static_cast< double >( ns ) * 1e-6 / static_cast< double >( queryPixels[ slot ] );
+		costPerPixel          = costPerPixel > 0.0 ? 0.5 * ( costPerPixel + perPixel ) : perPixel;
+	}
+#endif
 }
 
 //---------------------------------------------------------------------------
 FFResult PinholePlugin::DeInitGL()
 {
+	ScopedGLState restore;
+	restore.restoreOnExit = !hooks.leakGLState;
+	releaseGL();
+	return FF_SUCCESS;
+}
+
+void PinholePlugin::releaseGL()
+{
+#if !defined( __EMSCRIPTEN__ )
+	if( queryRunning >= 0 )
+		glEndQuery( GL_TIME_ELAPSED );
+	if( timerQueries )
+		glDeleteQueries( kQueries, queries );
+#endif
+	for( int i = 0; i < kQueries; ++i )
+	{
+		queries[ i ]   = 0;
+		queryBusy[ i ] = false;
+	}
+	queryRunning = -1;
+	timerQueries = false;
 	uniformCache.clear();
 	for( FFGLShader* s : { &linearShader, &downShader, &ringShader, &finalShader } )
 		s->FreeGLResources();
@@ -360,8 +596,8 @@ FFResult PinholePlugin::DeInitGL()
 		b.Destroy();
 	for( PassBuffer& b : sum )
 		b.Destroy();
-	haveKernel = false;
-	return FF_SUCCESS;
+	haveKernel   = false;
+	havePatterns = false;
 }
 
 //---------------------------------------------------------------------------

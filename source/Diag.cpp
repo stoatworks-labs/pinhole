@@ -7,6 +7,8 @@
 
 #if defined( _WIN32 )
 	#include <windows.h>
+#else
+	#include <sys/stat.h>
 #endif
 
 namespace pinhole::diag
@@ -67,8 +69,19 @@ void createDirectories( const std::string& path )
 	}
 	CreateDirectoryA( path.c_str(), nullptr );
 #else
-	std::string command = "mkdir -p '" + path + "'";
-	(void)std::system( command.c_str() );
+	//mkdir(2) one component at a time, never std::system( "mkdir -p" ): a
+	//shell costs milliseconds, can inherit a malloc lock held by another of
+	//the host's threads and hang before it reaches exec, and breaks on a
+	//quote in $HOME (the fleet's fix; init() runs from the first InitGL,
+	//never from the constructor).
+	std::string partial;
+	for( size_t i = 0; i < path.size(); ++i )
+	{
+		partial += path[ i ];
+		if( path[ i ] == '/' && partial.size() > 1 )
+			(void)::mkdir( partial.c_str(), 0755 );
+	}
+	(void)::mkdir( path.c_str(), 0755 );
 #endif
 }
 

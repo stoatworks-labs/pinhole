@@ -1,0 +1,94 @@
+{
+  "SW Pinhole": {
+    "uid": "PC01",
+    "kind": "effect",
+    "harvested_from": "Arena 7.29.0",
+    "params": [
+      {
+        "name": "Opacity",
+        "type": "kept"
+      },
+      {
+        "name": "Aperture",
+        "type": "choice",
+        "options": [
+          "Pinhole",
+          "Zone Plate"
+        ],
+        "default": "Pinhole",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Diameter",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.37309348583221436
+      },
+      {
+        "name": "Open Zones",
+        "type": "range",
+        "min": 1.0,
+        "max": 16.0,
+        "default": 4.0
+      },
+      {
+        "name": "Zone Focus",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Distance",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.41140809655189514
+      },
+      {
+        "name": "Exposure",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5249999761581421
+      },
+      {
+        "name": "View",
+        "type": "choice",
+        "options": [
+          "Upright",
+          "Obscura"
+        ],
+        "default": "Upright",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Edge",
+        "type": "choice",
+        "options": [
+          "Mirror",
+          "Black"
+        ],
+        "default": "Mirror",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Mix",
+        "type": "kept"
+      }
+    ]
+  }
+}

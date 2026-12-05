@@ -75,11 +75,11 @@ vec3 gatherTaps( ivec2 at )
 	return sum;
 }
 
-vec3 upsample( ivec2 at )
+vec3 upsample( ivec2 at, int factor )
 {
 	if( HasCoarser == 0 )
 		return vec3( 0.0 );
-	vec2 c     = ( vec2( at ) + 0.5 ) * 0.5 - 0.5;
+	vec2 c     = ( vec2( at ) + 0.5 ) / float( factor ) - 0.5;
 	vec2 base  = floor( c );
 	vec2 f     = c - base;
 	ivec2 b    = ivec2( base ) + 1;
@@ -95,16 +95,38 @@ vec3 upsample( ivec2 at )
 // kLinearFragment, source/Shaders.cpp
 export const LINEAR_FRAGMENT = `
 uniform sampler2D InputTexture;
-uniform int Premultiply;
+uniform ivec2 InputSize;
+uniform int Factor;
+uniform int AlphaIn;// 0 premultiplied; 1 straight (a wrong model: weighted twice); 2 not weighted (a wrong model)
 out vec4 FragColor;
+
+vec4 lightAt( ivec2 q )
+{
+	vec4 src = texelFetch( InputTexture, q, 0 );
+	float a  = clamp( src.a, 0.0, 1.0 );
+	if( AlphaIn == 2 )
+		return vec4( toLinear( src.rgb ), a );
+	if( AlphaIn == 1 )
+		return vec4( toLinear( src.rgb ) * a, a );
+	return vec4( a > 0.0 ? toLinear( src.rgb / a ) * a : vec3( 0.0 ), a );
+}
 
 void main()
 {
-	ivec2 at = ivec2( gl_FragCoord.xy );
-	vec4 src = texelFetch( InputTexture, at, 0 );
-	float a  = clamp( src.a, 0.0, 1.0 );
-	vec3 lin = toLinear( src.rgb );
-	FragColor = vec4( Premultiply == 1 ? lin * a : lin, a );
+	ivec2 at = ivec2( gl_FragCoord.xy ) * Factor;
+	vec4 sum = vec4( 0.0 );
+	int n    = 0;
+	for( int j = 0; j < Factor; ++j )
+		for( int i = 0; i < Factor; ++i )
+		{
+			ivec2 q = at + ivec2( i, j );
+			if( q.x < InputSize.x && q.y < InputSize.y )
+			{
+				sum += lightAt( q );
+				++n;
+			}
+		}
+	FragColor = sum / float( max( n, 1 ) );
 }
 `;
 
@@ -130,7 +152,7 @@ out vec4 FragColor;
 void main()
 {
 	ivec2 at  = ivec2( gl_FragCoord.xy ) - 1;
-	FragColor = vec4( gatherTaps( at ) + upsample( at ), 1.0 );
+	FragColor = vec4( gatherTaps( at ) + upsample( at, 2 ), 1.0 );
 }
 `;
 
@@ -145,6 +167,7 @@ uniform float CosPower;
 uniform float ExposureGain;
 uniform float MixAmount;
 uniform int AlphaModel;// 0 the plugin; 1 the clip's alpha passed through
+uniform int Factor;
 out vec4 FragColor;
 
 void main()
@@ -161,7 +184,7 @@ void main()
 		pic = Size - 1 - at;
 	else if( ViewMode == 2 )
 		pic = ivec2( Size.x - 1 - at.x, at.y );
-	vec3 light = gatherTaps( pic ) + upsample( pic );
+	vec3 light = Factor > 1 ? upsample( pic, Factor ) : gatherTaps( pic ) + upsample( pic, 2 );
 	// tan of the field angle on each axis: the pixel's offset over the distance.
 	vec2 t     = ( vec2( at ) + 0.5 - 0.5 * vec2( Size ) ) * PixelOverDistance;
 	float c2   = 1.0 / ( 1.0 + dot( t, t ) );

@@ -51,6 +51,8 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -429,6 +431,9 @@ struct Rig
 
 	bool Init( int w, int h, const Floats* picture = nullptr )
 	{
+		//Every measurement at the host's raster: the governor is pinned at 1
+		//(only --governor lets it run).
+		plugin.SetGovernorForTest( 1 );
 		FFGLViewportStruct viewport = {};
 		viewport.width              = static_cast< FFUInt32 >( w );
 		viewport.height             = static_cast< FFUInt32 >( h );

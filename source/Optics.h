@@ -132,9 +132,27 @@ struct Profile
 	double CumAt( int c, double r ) const;
 };
 
+/// Every band's monochromatic patterns: the costly part of a rebuild (tens of
+/// ms for a big hole or many zones), and the part that does not depend on
+/// the raster. The plugin keeps the last set, so a change of raster (or of
+/// the governor's factor) only resamples them.
+struct Patterns
+{
+	Pattern p[ 3 ][ kSamplesPerBand ];
+};
+
+/// `workers` > 1 computes the 18 patterns on that many threads, joined
+/// before it returns (each pattern is computed exactly as on one thread, so
+/// the result is the same bit for bit). Only ever called from a frame, never
+/// from a constructor or a static.
+Patterns BuildPatterns( const Aperture& aperture, double distance, const Hooks& hooks = {}, int workers = 1 );
+
 /// `pixel` m per px; `maxRadius` px caps the support (the plugin passes the
 /// frame's height).
 Profile BuildProfile( const Aperture& aperture, double distance, double pixel, double maxRadius, const Hooks& hooks = {} );
+/// The same, from patterns BuildPatterns made for this aperture and distance.
+Profile BuildProfile( const Patterns& patterns, const Aperture& aperture, double distance, double pixel, double maxRadius,
+                      const Hooks& hooks = {} );
 
 //---------------------------------------------------------------------------
 // The pyramid. The core, r <= kCoreRadius px, is gathered at full resolution;
