@@ -38,7 +38,7 @@ IntoTheGlow_21, rendered by the offline harness rather than captured from Resolu
 > sabotages of its code are all caught, and all 9 controls change the picture. v0.1.0 was
 > loaded into Resolume Arena on a Mac and on Windows, where every control was there and
 > changed the picture; v0.1.1 was loaded into Arena on a Mac, which listed and recalled all six
-> of its presets. v0.1.1 on Windows: WINDOWS_PENDING. All of it over still pictures, never in a
+> of its presets. v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none. All of it over still pictures, never in a
 > show. Several of its numbers are
 > **chosen**, not measured, and an isolated moving point of light changes shape slightly as
 > it moves at large blurs (see [Moving lights](#moving-lights) and
@@ -288,7 +288,7 @@ renderer a 1080p frame went from 13.6 s to under 0.4 s, and 4K from about 55 s t
 - **It has barely met Resolume.** v0.1.1 was loaded into Arena 7.29 on an Apple M4 Max, which
   listed all six presets in its own menu and recalled each exactly through its REST API; each
   was drawn there as a still on a test picture, never watched moving. v0.1.1 on Windows:
-  WINDOWS_PENDING. v0.1.0 ran in Arena 7.29.0 on an Apple M4 Max and in Arena
+  Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none. v0.1.0 ran in Arena 7.29.0 on an Apple M4 Max and in Arena
   7.27.1 on Windows (software rendering, no GPU), mounted over Arena's API on still pictures.
   On the Mac all 14 of its parameters were there with their defaults, the same settings gave
   the same picture to the last level, and Mix 0 gave back the clip exactly. The hole was

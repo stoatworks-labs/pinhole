@@ -235,7 +235,7 @@ with them), **19** wrong models caught, **52** of 52 mutants caught, the sweep, 
 (2.42, 2.95, 5.03, 5.66 and 18.85 ms GPU median; CPU rebuild 2.3–3.1 ms in its cases). Loaded
 in Resolume Arena 7.29 on macOS: every Arena preset listed and recalled exactly through
 Arena's REST API, each drawn there as a still on a test picture (never watched moving).
-v0.1.1 on Windows: WINDOWS_PENDING.
+v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 
 v0.1.0: verified by `OXBOW=... tools/verify.sh` on 16 November 2026 (numbers in README's Status):
 every check at 1280×720 and 320×180 on this Mac's GPU and again on Apple's software renderer

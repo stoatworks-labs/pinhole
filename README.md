@@ -148,7 +148,7 @@ Resolume it writes no presets. They leave **Mix** and Arena's own Opacity alone.
 
 **v0.1.1, December 2026, and early days.** v0.1.0 was loaded into Resolume Arena on Windows
 and on macOS, and v0.1.1 into Arena on macOS (below), over still pictures: never a moving
-clip, never in a show. v0.1.1 on Windows: WINDOWS_PENDING. The macOS build is Developer
+clip, never in a show. v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none. The macOS build is Developer
 ID-signed and notarised. There's a [user guide](docs/USER-GUIDE.md), a
 [browser demo](#browser-demo) and [six presets](#presets-in-resolumes-preset-menu) in
 Resolume's own menu, but no OpenFX port.
@@ -193,7 +193,7 @@ Plate with 16 open zones, the rest at the defaults.</sub>
   it, listed all six presets in its own menu and recalled each exactly through its REST API,
   and each was drawn there as a still on a test picture (never watched moving).
   `tools/verify.sh` passes, including its `oxbow` host step and its "Arena presets" step.
-- **v0.1.1, Windows:** WINDOWS_PENDING.
+- **v0.1.1, Windows:** Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 - **v0.1.0, Windows: Arena 7.27.1 on win-lab, software rendering (Mesa llvmpipe, no GPU)**, the
   release's own x64 DLL (from `pinhole-windows-x86_64.zip`), through the fleet's Arena gate
   on 18 November 2026, shortly after the tag: **9 passed, 0 failed, 0 skipped**, as the DLL

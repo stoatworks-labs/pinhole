@@ -24,7 +24,7 @@ step with this repo.
 - Install to Resolume: `cmake --install build` (into Arena's Extra Effects). Only when
   Arena is not running (`pgrep -x Arena`): Allan may be using it. It has loaded in Arena
   7.29.0 here and 7.27.1 on win-lab (v0.1.0), and v0.1.1 in Arena 7.29 here (every Arena
-  preset listed and recalled exactly over REST). v0.1.1 on Windows: WINDOWS_PENDING.
+  preset listed and recalled exactly over REST). v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 - Render offline: `./build/phtest --out /tmp/p.png` (the defaults over the harness's card,
   1280x720; the plugin keeps no time, so one frame is the picture)
 - A clip of your own: `--clip clip.rgba` (raw RGBA at `--size`, top row first)
