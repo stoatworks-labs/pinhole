@@ -23,7 +23,8 @@ step with this repo.
 - Build: `cmake --build build -j8`
 - Install to Resolume: `cmake --install build` (into Arena's Extra Effects). Only when
   Arena is not running (`pgrep -x Arena`): Allan may be using it. It has loaded in Arena
-  7.29.0 here and 7.27.1 on win-lab (v0.1.0).
+  7.29.0 here and 7.27.1 on win-lab (v0.1.0), and v0.1.1 in Arena 7.29 here (every Arena
+  preset listed and recalled exactly over REST). v0.1.1 on Windows: WINDOWS_PENDING.
 - Render offline: `./build/phtest --out /tmp/p.png` (the defaults over the harness's card,
   1280x720; the plugin keeps no time, so one frame is the picture)
 - A clip of your own: `--clip clip.rgba` (raw RGBA at `--size`, top row first)
@@ -36,7 +37,8 @@ step with this repo.
 - A clip through it: `ffmpeg -nostdin -i in.mov -f rawvideo -pix_fmt rgba - | ./build/phtest --pipe --size WxH | ffmpeg -f rawvideo -pix_fmt rgba -s WxH -r 30 -i - out.mp4`
 - `--stats` prints each frame's kernel (levels, taps, support) and rebuild time on stderr.
 - The default's evidence: `python3 tools/clips.py defaults` (all 33 of Arena's demo clips,
-  about 40 s). The alpha check on two of them: `python3 tools/clips.py alpha`.
+  about 40 s). The alpha check on two of them: `python3 tools/clips.py alpha`. Both
+  premultiply ffmpeg's straight frames (in 8 bits) as Arena would before the pipe.
 
 ## Verify
 - Everything: `OXBOW=/path/to/oxbow tools/verify.sh` (GLSL reserved words, `glslc` on all 5
@@ -45,8 +47,8 @@ step with this repo.
   failure); every check at 1280x720 and 320x180; every check again on Apple's software
   renderer at 320x180, and `--optimum` there at 1280x720; `--offline`;
   the alpha check on Arena's clips; `--pipe`; the negative controls; the mutants; the sweep;
-  the bench). `KEEP_BUILD=1` reuses `build-verify/`. It needs Resolume Arena's demo clips in
-  `/Applications/Resolume Arena/media`.
+  the "Arena presets" step; the bench). `KEEP_BUILD=1` reuses `build-verify/`. It needs
+  Resolume Arena's demo clips in `/Applications/Resolume Arena/media`.
 - Every check at once: `./build/phtest --all`. One at a time (`--size WxH`: that raster alone):
   - **No GL**: `--fresnel` (the pattern builder against Lommel's tables as Rayleigh prints
     them, Rayleigh's axis 4 sin²(u/4), the flux, the Airy limit, the geometric limit, the
@@ -55,10 +57,20 @@ step with this repo.
     band-mean Airy pattern's for a small one), `--optimum` (a point's area width least at
     1.844 √(λf); 1280x720 only), `--falloff` (cos⁴), `--zone` (each channel sharpest when the
     plate is made for its band), `--edges` (Mirror and Black), `--energy` (the kernel sums to
-    one), `--view` (Obscura turns 180°), `--alpha`.
-  - **The host**: `--resize` (a fresh instance's picture at the new raster), `--glstate`.
-- The checks can fail: `./build/phtest --negative` (17 wrong models), `tools/mutate.sh`
-  (51 mutants, arm64, 320x180, perl alarm at 600 s; `ONLY=n` runs one).
+    one), `--view` (Obscura turns 180°), `--alpha` (the clip premultiplied, as Resolume hands
+    it).
+  - **The host**: `--resize` (a fresh instance's picture at the new raster), `--glstate` (a
+    host's own state, pixel unpack buffer included, comes back from InitGL, frames and
+    DeInitGL), `--governor` (the coarse raster against the host's; a software renderer starts
+    coarse and comes down; no settled software frame over 150 ms + 150 ms a megapixel),
+    `--construct` (the first constructor under 1 ms, no disk touched outside Resolume; the
+    log folder made at InitGL with mkdir(2) through a path with a quote).
+  - **No GL**: `--patterns` (the 18 patterns on 1 and 8 threads bit for bit; rebuild times).
+  - **Every phtest rig pins the governor to Factor 1** (`SetGovernorForTest( 1 )` in
+    `Rig::Init`); only `--governor` lets it run. Unpinned, every precision check fails on the
+    software renderer.
+- The checks can fail: `./build/phtest --negative` (19 wrong models), `tools/mutate.sh`
+  (52 mutants, arm64, 320x180, perl alarm at 600 s; `ONLY=n` runs one).
 - No dead controls: `python3 tools/sweep.py` (each control in a context where it acts;
   `--bare` drops the context).
 - Render cost: `./build/phtest --bench` (720p, 1080p, one 4K run).
@@ -67,13 +79,24 @@ step with this repo.
 
 ## Notes
 - **Four fragment passes and one shared full-raster triangle** (`Shaders.h`, five shaders for
-  `glslc`): linear (the clip decoded and weighted by α: level 0), down (2 × 2 means: levels
+  `glslc`): linear (the premultiplied clip divided by α, decoded and weighted by α once: level
+  0; at the governor's Factor > 1 box-averaged onto the coarse raster), down (2 × 2 means: levels
   1..K), ring (level k's annulus of taps plus a bilinear sample of the level above, into a sum
   buffer with a one-texel margin), final (the core taps, the falloff, the exposure, sRGB, Mix,
   alpha) into the host's framebuffer. Nothing is blended.
 - **The patterns and taps are built on the CPU** (`Optics.cpp`), only when the aperture, the
-  distance or the raster's height changes (about 10 ms); every frame runs the passes. The
-  plugin keeps no time and draws nothing at random.
+  distance or the raster's height changes; every frame runs the passes. The 18 patterns are
+  built on half the cores (at most 8), joined before the rebuild returns, bit-identical (2–3
+  ms usually, 20 ms at the worst corner); a raster or governor change only resamples the last
+  set. The plugin keeps no time and draws nothing at random.
+- **The governor**: `GL_TIME_ELAPSED`, never waited on; over 40 ms a frame the whole chain
+  moves to a coarse raster (Factor up to 16, at least 60 rows); falloff, exposure and Mix stay
+  per host pixel; a software renderer starts coarsest; Factor 1 is bit for bit. Off in the
+  demo. `AGENTS.md` has the details.
+- **Never start a thread from a plugin constructor or a static** (a host's dlclose holds
+  dyld's loader lock). Threads only from the render path; slow one-time work in the first
+  InitGL. Inside Arena or Avenue the constructor installs the bundled presets, so never
+  write that it "touches no disk" without "outside Resolume".
 - **The screen is 24 mm tall at every raster**, so the kernel in pixels depends on the height
   alone: a pixel is 24 mm / H.
 - All host parameters are 0..1 and mapped in `Controls.cpp`, except Open Zones, an
@@ -99,6 +122,22 @@ step with this repo.
   a `v*` tag. A `workflow_dispatch` of `release.yml` builds without publishing. The pixel
   checks still run only in `tools/verify.sh`, on a Mac.
 - `~/Projects/resolume/pinhole`, public at `github.com/stoatworks-labs/pinhole`.
+
+## Arena presets
+- Six Arena-native presets (Arena-only; no Preset control): Sharp Box, Wide Box Vignette, Big
+  Hole Soft, Diffraction Haze, Zone Plate Green, Obscura Wall. Edit `presets/arena.json`, then
+  from `~/Projects/infrastructure/stoatworks-backend/resolume-presets` run
+  `python3 arena_presets.py build <repo>` to write `presets/arena/**.xml`. These are compiled
+  in by `cmake/ArenaPresets.cmake`; verify.sh's "Arena presets" step checks they are current.
+  `arena_presets.py harvest` re-reads the control list from a running Arena into
+  `presets/arena-schema.json`.
+- `source/ArenaPresets.{h,cpp}` is vendored from the kit: never edit it here. The constructor
+  calls `installBundled`, which writes the presets into Resolume's preset folder once per
+  process, only inside Arena or Avenue, under a ledger keyed `PC01`
+  (`STOATWORKS_ARENA_PRESETS=off` stops it). The demo's wasm leaves `ArenaPresets.cpp` out
+  (`build-wasm.sh`, `check_shaders.py`) and the call is guarded by `__EMSCRIPTEN__`.
+- `keep` is Mix and Opacity. Every preset sets Diameter, Open Zones and Zone Focus, though
+  each acts under one Aperture only, so a preset is a complete state.
 
 ## Browser demo
 - `demo/` is served at https://pinhole-demo.stoatworks-labs.com/ by the Worker in

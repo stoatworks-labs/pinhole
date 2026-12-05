@@ -67,11 +67,14 @@ neighbour not duplicated: nothing in the fleet computes diffraction.
   reflection then maps texel blocks onto blocks); otherwise the coarse rings see the
   reflection up to half a coarse texel out.
 - **Output alpha = mix(α, 1, Mix)**: the screen is lit, or dark, everywhere, and the pattern
-  spreads light over transparent parts of the clip. The clip's light is weighted by α before
-  the blur (right for straight alpha; Arena's DXV clips decode straight, intensifier's
-  measurement). Mix blends the clip and the picture in code values, written out rather than
-  `mix()` (Apple's software renderer lets the clip's colour under a transparent pixel through
-  `mix()` in the last bit at Mix 1).
+  spreads light over transparent parts of the clip. **The clip is premultiplied** (v0.1.1):
+  Resolume hands an effect premultiplied colour, so the linear pass divides the colour by α,
+  decodes it, and weights the light by α once before the blur. v0.1.0 took it as straight
+  (Arena's DXV clips decode straight through ffmpeg, which is not what Arena hands an effect)
+  and weighted it again: a 50% edge sent about a quarter of its light, two stops dark. Opaque
+  clips are byte-identical either way. Mix blends the clip and the picture in code values,
+  written out rather than `mix()` (Apple's software renderer lets the clip's colour under a
+  transparent pixel through `mix()` in the last bit at Mix 1).
 - **View: Obscura turns the picture 180°** (the camera obscura's wall); Upright, the default,
   shows it as a print would.
 - **The Exposure default, +0.2 EV, is an averaging meter's**, from Resolume's demo clips
@@ -83,7 +86,43 @@ neighbour not duplicated: nothing in the fleet computes diffraction.
 - **No time, no randomness.** The plugin keeps no clock and draws nothing at random; the CPU
   rebuilds the patterns and taps only when the aperture, the distance or the raster's height
   changes.
-- **No OpenFX port and no presets.** (At the build there was also no browser demo, no user
+- **The governor** (v0.1.1, `governor::` in `Pinhole.h`). `GL_TIME_ELAPSED` around the
+  plugin's passes, four queries in a ring, read back only when the GPU says it is ready, never
+  waited on. Over 40 ms a frame (`kBudgetMs`: past 25 fps from this effect alone) the whole
+  chain moves to a coarse raster: the clip box-averaged Factor × Factor, the pyramid and the
+  kernel built for that raster (the screen still 24 mm tall), and the final pass sampling the
+  coarse picture bilinearly at every host pixel, so the falloff, the exposure and Mix stay per
+  host pixel. Factor up to 16 (`kMaxFactor`), keeping at least 60 rows (`kMinCoarseRows`). It
+  goes up at once and comes down only when the measured cost says a finer factor fits with
+  room, so it does not hunt. A software renderer (by `GL_RENDERER`) starts at the coarsest.
+  Factor 1 is the plugin's chain bit for bit. Off in the demo (WebGL2 has no timer query).
+  1080p on Apple's software renderer 13.6 s → 374 ms a frame; 4K about 55 s → 1.3 s.
+- **The patterns on worker threads** (v0.1.1, `Optics.cpp`). The 18 monochromatic patterns
+  are built on half the cores (at most 8), joined before the rebuild returns, bit-identical to
+  one thread; the last set is kept, so a change of raster or of the governor's factor only
+  resamples. Threads start only from the render path (the rebuild), never from a constructor
+  or a static. Worst rebuild (16 zones for 700 nm at 10 mm) 115 → 20 ms. The demo builds on
+  one thread (no pthreads in the page's build).
+- **GL state** (v0.1.1, `GLState.h`): saves and restores the program, texture units 0–3 and
+  the active unit, draw and read framebuffers, the renderbuffer, the blend equation, pixel
+  pack and unpack buffers and the pixel store; every guarded call sets default unpack state
+  first (a host's bound unpack buffer made v0.1.0 draw nothing). The SDK's unused depth
+  renderbuffers are freed (about 55 MB at 4K).
+- **Arena-native presets** (v0.1.1): Sharp Box (the defaults), Wide Box Vignette, Big Hole
+  Soft, Diffraction Haze, Zone Plate Green, Obscura Wall, in `presets/arena.json`, Arena-only
+  (no Preset control). `keep` is Mix and Arena's Opacity. Every preset sets Diameter, Open
+  Zones and Zone Focus, though each acts under one Aperture only, so a preset is a complete
+  state. The plugin keeps no time, so no preset flashes on its own; two raise Exposure to
+  +0.5 EV, under the +1 EV at which none of the demo clips crossed the flash line. Workflow:
+  edit `presets/arena.json`, then run `arena_presets.py build <repo>` from
+  `~/Projects/infrastructure/stoatworks-backend/resolume-presets` to write
+  `presets/arena/**.xml`; `cmake/ArenaPresets.cmake` compiles them in; verify.sh's "Arena
+  presets" step checks they are current; `arena_presets.py harvest` re-reads the control list
+  from a running Arena into `presets/arena-schema.json`. Inside Arena or Avenue the first
+  instance writes them into `Documents/Resolume <Edition>/Presets/Video Effects/SW Pinhole/`
+  under a ledger keyed PC01 (`STOATWORKS_ARENA_PRESETS=off` stops it); in any other host it
+  writes nothing. Never write "touches no disk" without "outside Resolume".
+- **No OpenFX port.** (At the build there were also no presets, no browser demo, no user
   guide, no Windows build and no workflows; the release added them once the repo went public
   as `stoatworks-labs/pinhole`, where Actions are allowed: `ci.yml` and `release.yml` are
   intensifier's (xenon's), `tools/wincheck.ps1` penumbra's.)
@@ -163,10 +202,42 @@ Each was made in the spec as well.
   mutants under perl's alarm. **ffmpeg reads the terminal** unless `-nostdin`.
 - **The FFGL SDK warns** (FFGLUtilities.cpp); verify.sh ignores warnings under external/ffgl
   only.
+- **Premultiplied, not straight** (v0.1.1). The alpha decision was measured on ffmpeg's
+  decode of Arena's DXV clips, which is straight; Arena hands an effect premultiplied colour.
+  `tools/clips.py` now premultiplies every frame (in 8 bits) before it goes down the pipe, as
+  Arena would hand it over, and paints under transparent pixels after. `--alpha`'s ramp is
+  premultiplied (code values 0.5 α); v0.1.0's code misses it by 0.085.
+- **Every phtest rig pins the governor to Factor 1** (`SetGovernorForTest( 1 )` in
+  `Rig::Init`); only `--governor` lets it run. Unpinned, the software renderer starts coarse
+  and every precision check fails there.
+- **Never start a thread from a plugin constructor or a static.** A host's dlclose holds
+  dyld's loader lock, and a thread started there can deadlock the host against it. The
+  pattern threads start
+  from the rebuild in the render path and are joined before it returns. Slow one-time work
+  goes in the first InitGL, not the constructor; `--construct` holds the first constructor
+  under 1 ms with no disk touched (outside Resolume: inside Arena or Avenue the constructor
+  installs the bundled presets).
+- **A host's unpack buffer**: with `GL_PIXEL_UNPACK_BUFFER` bound by the host, the plugin's
+  uploads read from the host's buffer and v0.1.0 drew nothing. Every guarded call
+  now sets default unpack state first; `--glstate` binds one.
+- **Diag made its log folder through a shell** (`mkdir -p '…'`), which broke on a quote in
+  the path. It uses mkdir(2) now; `--construct` makes it through a path with a quote and a
+  space.
+- **The demo's wasm skips `ArenaPresets.cpp`**: `build-wasm.sh` and `check_shaders.py` leave
+  it out, and the install call is guarded by `__EMSCRIPTEN__`.
 
 ## Verified, and assumed
 
-Verified, by `OXBOW=... tools/verify.sh` on 16 November 2026 (numbers in README's Status):
+**v0.1.1** (December 2026): `OXBOW=... tools/verify.sh` all green on an Apple M4 Max, its
+`oxbow` host step and its "Arena presets" step included: 14 checks at both rasters and again
+on the software renderer (the three new ones, `--governor`, `--patterns`, `--construct`,
+with them), **19** wrong models caught, **52** of 52 mutants caught, the sweep, the bench
+(2.42, 2.95, 5.03, 5.66 and 18.85 ms GPU median; CPU rebuild 2.3–3.1 ms in its cases). Loaded
+in Resolume Arena 7.29 on macOS: every Arena preset listed and recalled exactly through
+Arena's REST API, each drawn there as a still on a test picture (never watched moving).
+v0.1.1 on Windows: WINDOWS_PENDING.
+
+v0.1.0: verified by `OXBOW=... tools/verify.sh` on 16 November 2026 (numbers in README's Status):
 every check at 1280×720 and 320×180 on this Mac's GPU and again on Apple's software renderer
 at 320×180 (`--optimum` there at 1280×720); the alpha decision on two of Arena's clips; the
 pipe; the negative controls and mutants; the sweep; the bundle universal, signed ad hoc, read
@@ -223,20 +294,41 @@ Each claim, its number and its tolerance's source:
   (tolerance 0.002); x and y swapped within four half-float roundings of the larger value plus
   four denormal steps (worst 0.12 of that); the centroid within 0.0036 px of the pyramid's
   prediction (tolerance 0.002 × the kernel's reach: 0.04–0.34 px).
-- **Alpha** (`--alpha`): mix(α, 1, Mix) to 3e-8 (tolerance 1e-6); white against black under
-  α = 0: 0 (1e-6); the alpha ramp to 3.2e-4 (tolerance 0.002 plus the ramp's half 8-bit step,
-  4.2e-4); Mix 0 bit for bit. On Arena's clips (`tools/clips.py alpha`): alpha 255 at Mix 1,
-  within half a code of a/2 + 127.5 at Mix 0.5, 0 bytes changed by white under α = 0.
-- **The host** (`--resize`, `--glstate`): exact.
+- **Alpha** (`--alpha`, the clip premultiplied from v0.1.1): mix(α, 1, Mix) to 3e-8
+  (tolerance 1e-6); white against black under α = 0: 0 (1e-6); the premultiplied alpha ramp
+  to 1.8e-4 at 720p, 3.2e-4 at 180p (tolerance 0.0024: four half-float roundings plus the
+  ramp's half 8-bit step; v0.1.0's code 0.085); Mix 0 bit for bit. On Arena's clips
+  premultiplied as Arena would (`tools/clips.py alpha`): alpha 255 at Mix 1, within half a
+  code of a/2 + 127.5 at Mix 0.5, 0 bytes changed by white under α = 0.
+- **The host** (`--resize`, `--glstate`): exact. `--glstate` sets a host's own state
+  (viewport, blend function and equation, scissor, clear colour, vertex array, array buffer,
+  pixel pack and unpack buffers and store, program, draw and read framebuffers, renderbuffer,
+  texture units 0–3, active unit) and finds 0 things changed after InitGL, three frames that
+  rebuild and reallocate, and DeInitGL, and the picture under it identical to a clean state's
+  (v0.1.0's code: 9 after three frames, 1 after DeInitGL).
+- **The governor** (`--governor`): the card on the coarse raster against the host raster's,
+  in code values, Factor 2 mean 0.0001 and Factor 4 0.0007 at 720p (tolerances 0.002, 0.004;
+  worst 0.005 and 0.013 against 0.04 and 0.08), Factor 2 mean 0.0035 at 180p (0.008); told
+  it is a software renderer, it starts at `MaxFactor` (12 at 720p, 3 at 180p) and comes down
+  to Factor 1 on a GPU in 4 and 3 frames; on Apple's software renderer no frame after it has
+  settled takes longer than 150 ms + 150 ms a megapixel.
+- **The patterns** (`--patterns`, no GL): the 18 monochromatic patterns on one thread and on
+  eight, 0 values differ, at the default hole, a 2 mm hole at 10 mm and 16 zones for 700 nm
+  at 10 mm; the last 110.4 ms on one thread, 20.0 ms on eight.
+- **Construction** (`--construct`): the first constructor 0.065 ms, the second 0.003 (tolerance
+  1 ms), no log folder before InitGL (phtest is not Resolume, so no presets are written); InitGL
+  makes the log folder through a path with a quote and a space.
 
 Assumed or chosen, not measured: the 24 mm screen; the box bands; the 99% cut; that the
-pattern on the axis serves the whole frame; straight alpha in Resolume; the averaging meter
-as the Exposure criterion.
+pattern on the axis serves the whole frame; the averaging meter as the Exposure criterion; the
+governor's 40 ms budget, 16× ceiling and 60-row floor.
 
 Done since: loaded into Resolume Arena 7.29.0 on this Mac (over REST, a still clip: every
 control as declared and moving the picture) and 7.27.1 on win-lab (the fleet's gate, 9/0/0);
-Windows built by CI; a user guide; a browser demo (the plugin's C++ as WebAssembly). Not
-done: presets, an OpenFX port, a moving clip or a show in Resolume, its cost inside Arena,
+Windows built by CI; a user guide; a browser demo (the plugin's C++ as WebAssembly); in
+v0.1.1, premultiplied alpha, the governor, threaded patterns, the GL state put back, and six
+Arena presets listed and recalled in Arena 7.29 on macOS. Not done: an OpenFX port, a moving
+clip or a show in Resolume, its cost inside Arena, the governor inside a host or on llvmpipe,
 looking at the demo clips in a show rather than as numbers. The moving-point check
 (v0.1.0): a lone point changes shape with its position against the pyramid's coarse grid,
 period 16 px at 1080p, up to 25% of its patch at the largest blur (almost all in the faint
@@ -265,11 +357,17 @@ One line per check. Apple's software renderer at 320×180 passes every one of th
 - `--alpha`: 1e-6 is a few float roundings; Mix 0 is a texelFetch and a copy.
 - `--resize`: only 640×360 → 320×180.
 - `--glstate`: whatever the driver reports.
+- `--governor`: the picture comparisons are half-float tolerances; the stall bound on the
+  software renderer is wall-clock time on a shared Mac, so a busy machine can fail it.
+- `--patterns`: no GL; one thread against eight on the same CPU, so another CPU compares
+  with itself. Its times are printed, not judged.
+- `--construct`: the constructor's 1 ms is wall-clock time; the log folder is the file
+  system's.
 
 ## The negative controls and mutants
 
-`phtest --negative`, each wrong model required to fail (checks failed of those run), all 17
-caught:
+`phtest --negative`, each wrong model required to fail (checks failed of those run), all 19
+caught (v0.1.1 verify):
 
 | check | wrong model | failed |
 | --- | --- | --- |
@@ -288,31 +386,37 @@ caught:
 | view | Obscura mirrors instead of turning | 2 |
 | alpha | the clip's alpha passed through | 2 |
 | alpha | the clip's light not weighted by its alpha | 2 |
+| alpha | the clip's colour taken as straight: weighted by its alpha twice (v0.1.0's model) | 2 |
 | resize | the kernel not rebuilt when the raster changes | 1 |
 | glstate | the host's GL state not put back | 2 |
+| governor | the coarse raster blurred with the host's pixel, not its own | 2 |
 
 The clamped Mirror passes the flat-field test (a flat field clamps to itself) and fails only
 against the reflected card; the 2% detuned chirp passes the Airy limit (u = 0.01 has no chirp
 to detune).
 
-`tools/mutate.sh`: **51** one-character mutants of the shipped code (22 in the GLSL of
+`tools/mutate.sh`: **52** one-character mutants of the shipped code (23 in the GLSL of
 `Shaders.cpp`, 20 in `Optics.cpp`, 5 in `Pinhole.cpp`, 1 in `Pinhole.h`, 3 in `Controls.cpp`),
 each run against the one check named for it at 320×180 (one at 1280×720), arm64, under a
-600 s alarm: **all 51 caught** (verify, 16 November 2026). By the check that catches them:
+600 s alarm: **all 52 caught** (v0.1.1 verify; 51 of 51 on 16 November 2026 for v0.1.0).
+v0.1.1 rewrote the alpha mutant for the premultiplied read and added one for the governor
+(mutant 12), so the numbers after 11 moved up by one. By the check that catches them:
 
 | check | mutants | what they break |
 | --- | --- | --- |
 | `--fresnel` | 17 | the plate's zone count and every zone open, each open zone's inner edge, the bands' wavelengths, Lommel's u, the open wave's level, the chirp's phase, a ring's inner edge added, G's table, the trapezoid's end, Catmull–Rom, the cumulative's ring area and its in-between term, a tap's arc and its square, the rings' radii, the default hole |
 | `--energy` | 10 | the taps' offsets and weights read from the wrong texels, the coarser level sampled a texel off, the sum buffer's margin and its stored offset, the upsample's rows, a coarse texel's mean, the next level's block stride, the arc inside a square, the taps' normalisation |
 | `--falloff` | 7 | the sRGB decode's exponent and the encode's offset, the falloff's centre, cos², its power, a linear control's range, the field angle's tangent |
-| `--alpha` | 5 | the light divided by α, the screen transparent, the screen's alpha subtracted, the clip's share 2 − Mix, Mix 1 handing the clip through |
+| `--alpha` | 5 | the premultiplied clip weighted by α again instead of divided by it, the screen transparent, the screen's alpha subtracted, the clip's share 2 − Mix, Mix 1 handing the clip through |
 | `--edges` | 5 | both reflections, Mirror and Black swapped (in GLSL and in C++), the sum buffers' right margin (at 1280×720) |
 | `--blur` | 4 | the hole 1.2 times wide, the screen's v per pixel, a geometric control's range, the pixel's size |
 | `--view` | 2 | Obscura turned about the wrong point, Obscura mirrored |
 | `--resize` | 1 | a new raster taken for the same kernel |
+| `--governor` | 1 | Factor 2 gathering the core from the coarse raster's level 0 as if it were the host's |
 
 No mutant is assigned to `--zone`, `--optimum` or `--glstate`; those three are covered by the
-negative controls above alone.
+negative controls above alone. `--patterns` and `--construct` have neither: each compares
+the code with itself (one thread against eight) or with a clock and the file system.
 
 ## The sweep's honest list
 
@@ -339,7 +443,10 @@ main.
   port because the pattern builder (the pupil's projection through G(Y), one FFT per
   wavelength, the band means, in double) and the pyramid's taps are where the plugin's checks
   are, and a port would have only a reader to check it. Left out: the registration file
-  (`EffectPlugin.cpp`). The script fails if a `source/*.cpp` it doesn't list appears.
+  (`EffectPlugin.cpp`) and, from v0.1.1, `ArenaPresets.cpp` (`build-wasm.sh` and
+  `check_shaders.py` skip it; the install call is guarded by `__EMSCRIPTEN__`). The script
+  fails if a `source/*.cpp` it doesn't list appears. The governor is off in the page (WebGL2
+  has no timer query) and the patterns are built on one thread (no pthreads).
 - **What is the page's**: `demo/wasm/glue.cpp` plays the host (constructs the plugin, reads
   its declarations back through the SDK so the panel is built from them, forwards
   SetFloatParameter and ProcessOpenGL with Width equal to HardwareWidth and the canvas as the
@@ -354,9 +461,9 @@ main.
 - **Checked by `tools/verify.sh`** (`demo/tools/check_shaders.py`, before the build): every
   GLSL piece character for character, the order AssembleVertex()/Assemble() join them and
   InitGL's stage table; every uniform each pass declares set by the setter its GLSL type takes
-  and nothing undeclared set (linear 2, down 3, ring 9, final 18: WebGL2 drops a wrong setter
+  and nothing undeclared set (linear 4, down 3, ring 9, final 19 at v0.1.1: WebGL2 drops a wrong setter
   without an error); and the hashes of every input the .wasm was built from
-  (`demo/wasm/inputs.sha256`, 34 files). A glUniform1f on the integer TapCount, a removed
+  (`demo/wasm/inputs.sha256`, 35 files at v0.1.1). A glUniform1f on the integer TapCount, a removed
   AlphaModel set and a changed source each failed it. Any change under `source/` needs
   `demo/tools/build-wasm.sh` rerun and its outputs committed.
 - **Compared with phtest, once (2026-11-18), by `demo/tools/crosscheck.py`** (in the repo;
@@ -401,11 +508,13 @@ main.
   EXT_color_buffer_float (refused without it) and the arithmetic is the browser's GPU, not the
   Mac's driver; the raster is the page's (the 24 mm screen makes a pixel 24 mm / H); the input
   is unpadded with the viewport at the origin, and the output an 8-bit canvas; the kit uploads
-  premultiplied colour where the plugin expects straight, so the kit's alpha clip is left out;
+  premultiplied colour, which the plugin reads as Resolume's from v0.1.1, so the kit's alpha
+  clip is back in (v0.1.0 left it out); the governor is off (no timer query);
   the patterns are rebuilt on the page's thread in WebAssembly (no fused multiply-add, musl's
   libm); the crosscheck ran once, on one GPU; no time and no randomness, so Pause, Step and
   Restart act on the clip alone; Open Zones is a number field and the About block is off the
-  panel; nothing is measured, and the plugin has never been in Resolume.
+  panel; nothing is measured on the page. (Until v0.1.1 the page also said the plugin had
+  never been in Resolume; that line now says it has, over still pictures only.)
 - **Traps hit**: `cdpshot.Chrome.__init__` already calls `self.call()`, so a subclass that
   collects events must set its attributes before `super().__init__()`; a paused page draws
   exactly one frame per change, so read the frame count before dispatching the change, not
@@ -419,10 +528,9 @@ main.
 
 ## Open questions
 
-- **Straight or premultiplied alpha in Resolume's pipeline?** The plugin weights the clip's
-  light by α (right for straight alpha, and Arena's DXV clips decode straight through ffmpeg).
-  If Resolume hands an effect premultiplied colour, transparent edges are darkened twice.
-  Needs a look in Arena.
+- **Straight or premultiplied alpha in Resolume's pipeline?** Settled in v0.1.1:
+  premultiplied. Resolume hands an effect premultiplied colour, so the plugin divides by α,
+  decodes and weights once (see the decision above); v0.1.0 darkened transparent edges twice.
 - **Centre-metered or average-metered?** Exposure 0 keeps the centre at the clip's level; the
   default +0.2 EV brings a typical clip's mean back instead, so its centre is 15% brighter
   than the clip. Either is defensible; the demo clips were measured, not looked at.

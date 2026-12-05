@@ -27,17 +27,19 @@ spread into a glow](pinhole.png)
 *SW Pinhole on its defaults (a 0.31 mm hole 50 mm from the screen) over Resolume's demo clip
 IntoTheGlow_21, rendered by the offline harness rather than captured from Resolume.*
 
-> **Before you rely on this:** this is **v0.1.0**, the first release, and early days. The
+> **Before you rely on this:** this is **v0.1.1**, and early days. The
 > optics are measured, not just asserted. An offline harness drives the plugin's own code, at
 > two sizes, on an Apple Silicon Mac's GPU and again on Apple's software renderer. The light
 > pattern it builds reproduces **69 of the 80** values of the tables Lord Rayleigh printed in
 > 1891, to half their last digit; read off the picture, a big hole's edge spreads as a disc
 > does and a small hole's as diffraction predicts, a point's image is tightest within
 > **1.0–1.5 %** of the best hole the literature gives, and the corners fall as cos⁴ to
-> **0.03 %**. Seventeen deliberately wrong versions of the plugin and 51 one-character
-> sabotages of its code are all caught, and all 9 controls change the picture. It has been
+> **0.03 %**. Nineteen deliberately wrong versions of the plugin and 52 one-character
+> sabotages of its code are all caught, and all 9 controls change the picture. v0.1.0 was
 > loaded into Resolume Arena on a Mac and on Windows, where every control was there and
-> changed the picture, but only over still pictures, never in a show. Several of its numbers are
+> changed the picture; v0.1.1 was loaded into Arena on a Mac, which listed and recalled all six
+> of its presets. v0.1.1 on Windows: WINDOWS_PENDING. All of it over still pictures, never in a
+> show. Several of its numbers are
 > **chosen**, not measured, and an isolated moving point of light changes shape slightly as
 > it moves at large blurs (see [Moving lights](#moving-lights) and
 > [Known limits](#known-limits)). **Try it on a spare layer first**, and shout if anything
@@ -143,7 +145,43 @@ axis, the way light falls off across the screen of a real pinhole camera.
 - **Mix.** 0 is your clip untouched, 1 is the camera's picture.
 
 Over a transparent part of a clip the screen still shows light spread from the clip's opaque
-parts; a transparent pixel sends the hole no light. At Mix 1 the output is opaque.
+parts; a transparent pixel sends the hole no light, and a half-transparent one half its
+light. At Mix 1 the output is opaque. (v0.1.0 darkened soft keyed edges: Resolume hands an
+effect premultiplied colour, and v0.1.0 took it as straight, so a 50 % edge sent about a
+quarter of its light. v0.1.1 reads it as Resolume hands it.)
+
+---
+
+## Presets in Resolume's preset menu
+
+From v0.1.1 Resolume's own preset menu, the dropdown at the top of the effect's panel, has
+six presets. They are Arena-only: SW Pinhole has no Preset control of its own.
+
+- **Sharp Box**: the default look, the sharpest hole (0.31 mm) for a 50 mm box, Exposure
+  +0.2 stops.
+- **Wide Box Vignette**: a 15 mm box with its own sharpest hole (0.17 mm), Exposure +0.5
+  stops: a wide view whose corners fall away hard.
+- **Big Hole Soft**: a 1.5 mm hole at 50 mm, far past the best hole, so the hole's own
+  shadow softens everything evenly.
+- **Diffraction Haze**: the smallest hole, 0.1 mm, 200 mm from the screen: a wide
+  diffraction blur with red rims round bright edges.
+- **Zone Plate Green**: a zone plate of 8 open zones made for 550 nm at 50 mm: green comes
+  sharp, the other colours land round it as a soft coloured glow.
+- **Obscura Wall**: a 300 mm box with its sharpest hole (0.75 mm), View Obscura, Edge Black,
+  Exposure +0.5 stops: the picture upside down on a black wall.
+
+Diameter only does something under Pinhole, and Open Zones and Zone Focus only under Zone
+Plate, but every preset sets all of them, so a preset always gives the same picture. The two
+at +0.5 stops are under the +1 stop at which none of Resolume's demo clips crossed the flash
+line (see [Flashing](#flashing)), and the plugin keeps no time, so a preset adds no flashing
+of its own.
+
+There's nothing to install. The first time Arena or Avenue loads SW Pinhole, it writes them
+into `Documents/Resolume Arena/Presets/Video Effects/SW Pinhole/` (Avenue's own folders in
+Avenue) before Resolume reads that folder, so they're there on the first launch. They leave
+**Mix** and Arena's own Opacity alone. The plugin only replaces a preset it wrote and you
+haven't changed: edit one and yours stays, delete one and it stays gone. Delete the whole
+folder to get them all back. Set `STOATWORKS_ARENA_PRESETS=off` to stop it writing anything.
 
 ---
 
@@ -206,7 +244,18 @@ frame's 16.7 ms on its own. The GPU is shared: timed again with Resolume Arena a
 running on the same Mac, the same cases took 2.7, 5.6, 3.3 and 8.3 ms, and 31 ms at 4K. The
 patterns are rebuilt on the CPU (about 10 ms) only when Aperture, Diameter, Open Zones, Zone
 Focus, Distance or the resolution changes, so sweeping one of those costs a little more.
+From v0.1.1 they're built on several threads: about 2–3 ms usually and 20 ms at the very
+worst (16 zones at 10 mm), where v0.1.0 took up to 115 ms and stuttered as you dragged.
 Another GPU will differ, and nothing has been timed inside Resolume.
+
+**Without a real GPU** (Apple's software renderer, or Mesa's on a Windows machine with no
+graphics card) a frame used to take seconds and hold the whole of Resolume up with it. From
+v0.1.1 the plugin times its own GPU work and, when a frame takes more than 40 ms, draws at a
+coarser internal resolution (up to 16 times coarser), then scales up; the corner darkening,
+Exposure and Mix stay sharp at full resolution. The picture is a little softer, and it only
+happens where it has to: on a real GPU it stays at full resolution. On Apple's software
+renderer a 1080p frame went from 13.6 s to under 0.4 s, and 4K from about 55 s to about
+1.3 s: still slow, but Resolume keeps running.
 
 ---
 
@@ -226,6 +275,9 @@ Another GPU will differ, and nothing has been timed inside Resolume.
   middle of a point's pattern is brighter than the open light; the total light is unchanged.
 - **The dark parts look lifted.** That's the veil from the patterns' outer rings, faithful to a
   real pinhole picture. Lower Exposure, or use a bigger hole.
+- **It's softer than expected on a machine with no graphics card.** That's v0.1.1 drawing at
+  a coarser resolution to keep Resolume running (see [Performance](#performance)).
+- **Soft keyed edges look dark.** That was v0.1.0; update to v0.1.1.
 - **It's flashing.** You've raised Exposure over a pulsing clip. See [Flashing](#flashing).
 - **The lights crawl as they move.** See [Moving lights](#moving-lights).
 
@@ -233,7 +285,10 @@ Another GPU will differ, and nothing has been timed inside Resolume.
 
 ## Known limits
 
-- **It has barely met Resolume.** It ran in Arena 7.29.0 on an Apple M4 Max and in Arena
+- **It has barely met Resolume.** v0.1.1 was loaded into Arena 7.29 on an Apple M4 Max, which
+  listed all six presets in its own menu and recalled each exactly through its REST API; each
+  was drawn there as a still on a test picture, never watched moving. v0.1.1 on Windows:
+  WINDOWS_PENDING. v0.1.0 ran in Arena 7.29.0 on an Apple M4 Max and in Arena
   7.27.1 on Windows (software rendering, no GPU), mounted over Arena's API on still pictures.
   On the Mac all 14 of its parameters were there with their defaults, the same settings gave
   the same picture to the last level, and Mix 0 gave back the clip exactly. The hole was
@@ -252,10 +307,10 @@ Another GPU will differ, and nothing has been timed inside Resolume.
   float precision, or a finer pyramid, would cost more GPU time.
 - **4K at the largest blur is over a 60 fps frame** on the Mac it was timed on: 17.8 ms
   (18.1 ms at worst) against a frame's 16.7 ms, and 31 ms with Resolume running alongside.
-- **Straight or premultiplied alpha?** The plugin treats your clip's colour as straight alpha,
-  which is how Resolume's own demo clips decode. If Resolume hands effects premultiplied
-  colour, the light spread from the edges of transparent areas comes out darker than it
-  should. Nobody has checked in Resolume yet.
+- **Without a graphics card it's slow and a little soft.** v0.1.1 drops to a coarser
+  resolution rather than freezing Resolume, but 4K on Apple's software renderer still takes
+  about 1.3 s a frame. That was measured in the harness, not inside Resolume, and the 40 ms
+  at which it steps down is chosen.
 - **Chosen, not measured:** the screen's 24 mm height, the three colour bands (each a flat
   100 nm band, where a real sensor's colours overlap), the cut at 99 % of each pattern's light
   (the last 1 % is dropped, so a bright light's widest veil is a little short), and the
